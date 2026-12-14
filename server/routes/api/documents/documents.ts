@@ -1790,7 +1790,12 @@ router.post(
     const frontmatter = text ? parseFrontmatter(text) : undefined;
     const sourceMetadata = parseSourceMetadata(frontmatter);
     const frontmatterSource = text ? getFrontmatterSource(text) : undefined;
-    const body = text ? stripFrontmatter(text) : text;
+    const strippedBody = text ? stripFrontmatter(text) : text;
+    // Keep frontmatter visible in the body as a YAML code block, matching the
+    // import path; export restores it via sourceMetadata.frontmatter.
+    const body = frontmatterSource
+      ? `\`\`\`yaml\n${frontmatterSource}\n\`\`\`\n\n${strippedBody}`
+      : strippedBody;
 
     // Pre-process text to convert bare embed URLs to markdown link format
     const processedText = body ? convertBareUrlsToEmbedMarkdown(body) : body;

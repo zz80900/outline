@@ -7038,11 +7038,14 @@ describe("#documents.create", () => {
     const document = await Document.findByPk(body.data.id, {
       rejectOnEmpty: true,
     });
-    expect(document.sourceMetadata).toEqual({
-      fileName: "report.docx",
-      createdByName: "Alice",
-    });
-    expect(document.text).not.toContain("report.docx");
+    expect(document.sourceMetadata).toEqual(
+      expect.objectContaining({
+        fileName: "report.docx",
+        createdByName: "Alice",
+        frontmatter: expect.stringContaining("fileName: report.docx"),
+      })
+    );
+    expect(document.text).toContain("report.docx");
   });
 
   it("should create the personal collection for the personal collectionId", async () => {

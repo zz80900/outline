@@ -519,6 +519,11 @@ export function documentTools(server: McpServer, scopes: string[]) {
                   const body = input.text
                     ? stripFrontmatter(input.text)
                     : input.text;
+                  // Keep frontmatter visible in the body as a YAML code block,
+                  // matching the import path.
+                  const bodyWithFrontmatter = frontmatterSource
+                    ? `\`\`\`yaml\n${frontmatterSource}\n\`\`\`\n\n${body}`
+                    : body;
                   const mergedSourceMetadata =
                     sourceMetadata || input.sourceFileName || frontmatterSource
                       ? {
@@ -537,7 +542,7 @@ export function documentTools(server: McpServer, scopes: string[]) {
 
                   return documentCreator(ctx, {
                     title: input.title,
-                    text: body,
+                    text: bodyWithFrontmatter,
                     icon: input.icon,
                     color: input.color,
                     parentDocumentId: parentDocument?.id,

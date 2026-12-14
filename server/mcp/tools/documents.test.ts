@@ -483,11 +483,14 @@ describe("create_document", () => {
     expect(data.success).toBe(true);
 
     const document = await Document.findByPk(data.id, { rejectOnEmpty: true });
-    expect(document.sourceMetadata).toEqual({
-      fileName: "report.docx",
-      createdByName: "Alice",
-    });
-    expect(document.text).not.toContain("report.docx");
+    expect(document.sourceMetadata).toEqual(
+      expect.objectContaining({
+        fileName: "report.docx",
+        createdByName: "Alice",
+        frontmatter: expect.stringContaining("fileName: report.docx"),
+      })
+    );
+    expect(document.text).toContain("report.docx");
   });
 
   it("attributes Markdown mentions to the authenticated user", async () => {
