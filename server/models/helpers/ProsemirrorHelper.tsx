@@ -1,15 +1,17 @@
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import emojiRegex from "emoji-regex";
 import type { JSDOM } from "jsdom";
 import { chunk } from "es-toolkit/compat";
 import ukkonen from "ukkonen";
+import { version as katexVersion } from "katex";
 import { EditorState, type Plugin } from "prosemirror-state";
 import {
   DecorationSet,
   EditorView,
   type DecorationSource,
 } from "prosemirror-view";
-import { Node, Fragment } from "prosemirror-model";
+import { DOMSerializer, Node, Fragment } from "prosemirror-model";
 import { Transform } from "prosemirror-transform";
 import { renderToString } from "react-dom/server";
 import styled, { ServerStyleSheet, ThemeProvider } from "styled-components";
@@ -54,7 +56,7 @@ import { trace } from "@server/logging/tracing";
 import Attachment from "@server/models/Attachment";
 import User from "@server/models/User";
 import FileStorage from "@server/storage/files";
-import type { APIContext } from "@server/types";
+import type { Context } from "@server/types";
 
 export type HTMLOptions = {
   /** A title, if it should be included */
@@ -113,8 +115,7 @@ class NoopResizeObserver implements ResizeObserver {
 
 // KaTeX renders math server-side during HTML export, but relies on this
 // stylesheet (loaded dynamically in the app) to position glyphs correctly.
-const katexStylesheetUrl =
-  "https://cdn.jsdelivr.net/npm/katex@0.16.45/dist/katex.min.css";
+const katexStylesheetUrl = `https://cdn.jsdelivr.net/npm/katex@${katexVersion}/dist/katex.min.css`;
 
 function isDecorationSource(value: unknown): value is DecorationSource {
   if (typeof value !== "object" || value === null) {
@@ -170,6 +171,21 @@ export class ProsemirrorHelper extends SharedProsemirrorHelper {
   }
 
   /**
+   * Returns YJS state for the input content that has no edit history.
+   *
+   * @param content The content of the document
+   * @returns The content as a YJS state update
+   */
+  static flatten(content: ProsemirrorData) {
+    const ydoc = ProsemirrorHelper.toYDoc(content);
+    try {
+      return ProsemirrorHelper.toState(ydoc);
+    } finally {
+      ydoc.destroy();
+    }
+  }
+
+  /**
    * Converts a plain object or Markdown string into a Prosemirror Node.
    *
    * @param data The ProsemirrorData object or string to parse.
@@ -180,6 +196,23 @@ export class ProsemirrorHelper extends SharedProsemirrorHelper {
       return parser.parse(data);
     }
     return Node.fromJSON(schema, data);
+  }
+
+  /**
+   * Assigns a new id to every node that has an empty id attribute, such as
+   * checkbox lists and toggle blocks parsed from Markdown.
+   *
+   * @param doc the document.
+   * @returns the document with missing ids assigned.
+   */
+  static assignMissingIds(doc: Node) {
+    const tr = new Transform(doc);
+    doc.descendants((node, pos) => {
+      if (node.type.spec.attrs?.id && !node.attrs.id) {
+        tr.setNodeAttribute(pos, "id", randomUUID());
+      }
+    });
+    return tr.doc;
   }
 
   /**
@@ -775,18 +808,33 @@ export class ProsemirrorHelper extends SharedProsemirrorHelper {
             `[data-language="mermaid"] pre code, [data-language="mermaidjs"] pre code`
           );
 
-          // Unwrap <pre> tags so the diagram source is the text of the element
-          for (const el of mermaidElements) {
-            const parent = el.parentNode as HTMLElement;
-            if (parent) {
-              while (el.firstChild) {
-                parent.insertBefore(el.firstChild, el);
+          if (mermaidElements.length) {
+            // Loaded lazily to keep the renderer off the startup path.
+            const { render } = await import("pele");
+            let index = 0;
+
+            for (const el of mermaidElements) {
+              const parent = el.parentElement;
+              if (!parent) {
+                continue;
               }
-              parent.removeChild(el);
-              parent.setAttribute("class", "mermaid");
+
+              try {
+                const { svg } = render(el.textContent ?? "", {
+                  fontFamily: light.fontFamily,
+                  fontFamilyMono: light.fontFamilyMono,
+                  // Unique per diagram so that marker ids do not collide.
+                  idPrefix: `pele-${index++}`,
+                });
+                parent.innerHTML = svg;
+                parent.setAttribute("class", "mermaid");
+              } catch (_err) {
+                // The source stays in place as a code block when it is invalid.
+              }
             }
           }
 
+          // Signals that the document is ready to be captured.
           const element = dom.window.document.createElement("script");
           element.setAttribute("type", "module");
 
@@ -794,24 +842,9 @@ export class ProsemirrorHelper extends SharedProsemirrorHelper {
             element.setAttribute("nonce", options.cspNonce);
           }
 
-          // Inject the diagram renderer script
-          if (mermaidElements.length) {
-            element.innerHTML = `
-          import { renderAsync } from 'https://cdn.jsdelivr.net/npm/pele@1/dist/esm/lazy.js';
-          const diagrams = document.querySelectorAll(".mermaid");
-          const fontFamily = getComputedStyle(document.body).fontFamily;
-          await Promise.allSettled(Array.from(diagrams, async (diagram) => {
-            const { svg } = await renderAsync(diagram.textContent, { fontFamily });
-            diagram.innerHTML = svg;
-          }));
+          element.innerHTML = `
           window.status = "ready";
         `;
-          } else {
-            element.innerHTML = `
-          window.status = "ready";
-        `;
-          }
-
           dom.window.document.body.appendChild(element);
         }
 
@@ -868,8 +901,65 @@ export class ProsemirrorHelper extends SharedProsemirrorHelper {
     });
   }
 
+  /**
+   * Converts a ProseMirror node to static HTML from the `toDOM` specs of the
+   * schema. Unlike toHTML it does not mount an editor or node components, so
+   * it is cheaper and can run concurrently, but the output has no styles.
+   *
+   * @param node The node to convert to HTML.
+   * @param options Options for the HTML output.
+   * @returns The content as a HTML string.
+   */
+  public static async toStaticHTML(
+    node: Node,
+    options?: Pick<HTMLOptions, "title" | "headingPrefix">
+  ): Promise<string> {
+    const doc = await ProsemirrorHelper.getStaticDocument();
+    const rtl = isRTL(node.textBetween(0, Math.min(node.content.size, 100)));
+    const article = doc.createElement("article");
+
+    if (options?.title) {
+      const title = doc.createElement("h1");
+      title.setAttribute("dir", rtl ? "rtl" : "ltr");
+      title.textContent = options.title;
+      article.appendChild(title);
+    }
+
+    const content = doc.createElement("div");
+    content.id = "content";
+    content.className = "ProseMirror exported";
+    content.appendChild(
+      DOMSerializer.fromSchema(schema).serializeFragment(node.content, {
+        document: doc,
+      })
+    );
+    article.appendChild(content);
+
+    if (options?.headingPrefix) {
+      HeadingPrefixHelper.applyToDOM(content, node, options.headingPrefix);
+    }
+
+    return article.outerHTML;
+  }
+
   /** Promise chain serializing HTML exports within the process. */
   private static htmlRenderQueue: Promise<void> = Promise.resolve();
+
+  /** Detached document that static HTML is built in, created on first use. */
+  private static staticDocument?: Promise<Document>;
+
+  /**
+   * Returns the shared detached document for static HTML. Loads jsdom lazily
+   * to keep it off the startup path.
+   *
+   * @returns A promise that resolves to the document.
+   */
+  private static getStaticDocument(): Promise<Document> {
+    ProsemirrorHelper.staticDocument ??= import("jsdom").then(
+      ({ JSDOM }) => new JSDOM().window.document
+    );
+    return ProsemirrorHelper.staticDocument;
+  }
 
   /**
    * Flushes React passive effects and the follow-on renders they trigger by
@@ -1167,13 +1257,13 @@ export class ProsemirrorHelper extends SharedProsemirrorHelper {
    * images — a PDF bundled alongside a document, for example — do not remain
    * embedded in the document as base64.
    *
-   * @param ctx The API context.
+   * @param ctx The context.
    * @param doc The Prosemirror node to process.
    * @param user The user context.
    * @returns A new Prosemirror node with images and embedded files replaced.
    */
   static async replaceImagesWithAttachments(
-    ctx: APIContext,
+    ctx: Context,
     doc: Node,
     user: User
   ): Promise<Node> {
@@ -1216,9 +1306,7 @@ export class ProsemirrorHelper extends SharedProsemirrorHelper {
           const src = source.href;
 
           // Skip invalid URLs
-          try {
-            new URL(src);
-          } catch {
+          if (!URL.canParse(src)) {
             return;
           }
 

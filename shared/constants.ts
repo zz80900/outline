@@ -107,6 +107,8 @@ export const TeamPreferenceDefaults: TeamPreferences = {
   [TeamPreference.MCP]: true,
   [TeamPreference.DisabledEmbeds]: [],
   [TeamPreference.PersonalDocs]: true,
+  [TeamPreference.DefaultShareExpiryDays]: 0,
+  [TeamPreference.SessionLengthDays]: 90,
 };
 
 export const DocumentPreferenceDefaults: DocumentPreferences = {

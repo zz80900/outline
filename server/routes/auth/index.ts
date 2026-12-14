@@ -1,5 +1,4 @@
 import passport from "@outlinewiki/koa-passport";
-import { addMonths } from "date-fns";
 import Koa from "koa";
 import bodyParser from "koa-body";
 import Router from "@koa/router";
@@ -8,10 +7,10 @@ import authMiddleware from "@server/middlewares/authentication";
 import coalesceBody from "@server/middlewares/coaleseBody";
 import { Collection, Team, View } from "@server/models";
 import AuthenticationHelper from "@server/models/helpers/AuthenticationHelper";
-import type { AppState, AppContext, APIContext } from "@server/types";
-import { AuthenticationType } from "@server/types";
+import type { AppState, AppContext } from "@server/types";
 import { verifyCSRFToken } from "@server/middlewares/csrf";
-import { getJWTPayload } from "@server/utils/jwt";
+import { clearCSRFCookie } from "@server/utils/csrf";
+import { getUserForJWT } from "@server/utils/jwt";
 
 const app = new Koa<AppState, AppContext>();
 const router = new Router();
@@ -35,63 +34,61 @@ void (async () => {
   }
 })();
 
-router.get(
-  "/redirect",
-  authMiddleware({ type: AuthenticationType.APP }),
-  async (ctx: APIContext) => {
-    const { user, service } = ctx.state.auth;
-
-    const payload = getJWTPayload(ctx.state.auth.token);
-    if (payload.type !== "transfer") {
-      throw AuthenticationError("Cannot extend token");
-    }
-
-    const expires = addMonths(new Date(), 3);
-    const jwtToken = user.getSessionToken(expires, service);
-
-    // ensure that the lastActiveAt on user is updated to prevent replay requests
-    await user.updateActiveAt(ctx, true);
-
-    ctx.cookies.set("accessToken", jwtToken, {
-      sameSite: "lax",
-      expires,
-    });
-    const [team, collection, view] = await Promise.all([
-      Team.findByPk(user.teamId),
-      Collection.findFirstCollectionForUser(user),
-      View.findOne({
-        where: {
-          userId: user.id,
-        },
-      }),
-    ]);
-
-    const defaultCollectionId = team?.defaultCollectionId;
-
-    if (defaultCollectionId) {
-      const collection = await Collection.findOne({
-        where: {
-          id: defaultCollectionId,
-          teamId: team.id,
-          ownerId: null,
-        },
-      });
-
-      if (collection) {
-        ctx.redirect(`${team.url}${collection.path}`);
-        return;
-      }
-    }
-
-    const hasViewedDocuments = !!view;
-
-    ctx.redirect(
-      !hasViewedDocuments && collection
-        ? `${team?.url}${collection.path}/recent`
-        : `${team?.url}/home`
-    );
+router.get("/redirect", async (ctx: AppContext) => {
+  const { token } = ctx.request.query;
+  if (typeof token !== "string") {
+    throw AuthenticationError("Missing token");
   }
-);
+
+  // Transfer tokens are only accepted here, to be exchanged for a session.
+  const { user, service } = await getUserForJWT(token, ["transfer"]);
+
+  const expires = user.team.sessionExpiresAt;
+  const jwtToken = user.getSessionToken(expires, service);
+
+  // ensure that the lastActiveAt on user is updated to prevent replay requests
+  await user.updateActiveAt(ctx, true);
+
+  ctx.cookies.set("accessToken", jwtToken, {
+    sameSite: "lax",
+    expires,
+  });
+  clearCSRFCookie(ctx);
+  const [team, collection, view] = await Promise.all([
+    Team.findByPk(user.teamId),
+    Collection.findFirstCollectionForUser(user),
+    View.findOne({
+      where: {
+        userId: user.id,
+      },
+    }),
+  ]);
+
+  const defaultCollectionId = team?.defaultCollectionId;
+
+  if (defaultCollectionId) {
+    const collection = await Collection.findOne({
+      where: {
+        id: defaultCollectionId,
+        teamId: team.id,
+        ownerId: null,
+      },
+    });
+
+    if (collection) {
+      ctx.redirect(`${team.url}${collection.path}`);
+      return;
+    }
+  }
+
+  const hasViewedDocuments = !!view;
+
+  ctx.redirect(
+    !hasViewedDocuments && collection
+      ? `${team?.url}${collection.path}/recent`
+      : `${team?.url}/home`
+  );
+});
 
 app.use(bodyParser());
 app.use(coalesceBody());

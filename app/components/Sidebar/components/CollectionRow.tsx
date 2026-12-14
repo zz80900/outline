@@ -2,9 +2,13 @@ import type { Location, LocationDescriptor } from "history";
 import { observer } from "mobx-react";
 import { PlusIcon } from "outline-icons";
 import * as React from "react";
+import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { mergeRefs } from "react-merge-refs";
 import type { match } from "react-router";
+import styled from "styled-components";
+import { s } from "@shared/styles";
+import { isTouchDevice } from "@shared/utils/browser";
 import { CollectionValidation, DocumentValidation } from "@shared/validations";
 import type Collection from "~/models/Collection";
 import EditableTitle, { type RefHandle } from "~/components/EditableTitle";
@@ -15,7 +19,6 @@ import Tooltip from "~/components/Tooltip";
 import useBoolean from "~/hooks/useBoolean";
 import { ActionContextProvider } from "~/hooks/useActionContext";
 import DropToImport from "./DropToImport";
-import Relative from "./Relative";
 import SidebarLink from "./SidebarLink";
 import { StaticLink } from "./StaticLink";
 import type { SidebarContextType } from "./SidebarContext";
@@ -148,7 +151,9 @@ function CollectionRow({
       try {
         newChildTitleRef.current?.setIsEditing(false);
         await onCreateChild(value);
-        closeAddingNewChild();
+
+        // Remove the input in the same paint as the new tree item.
+        flushSync(closeAddingNewChild);
       } catch (_err) {
         newChildTitleRef.current?.setIsEditing(true);
       }
@@ -182,7 +187,13 @@ function CollectionRow({
     <CollectionIcon collection={collection} expanded={expanded} />
   );
 
-  const hasMenuContent = Boolean(menu) || canCreateChild;
+  // Touch devices cannot hover to reveal the actions, so the new doc button
+  // stays on screen in place of the other actions.
+  const isTouch = isTouchDevice();
+  const showCreateChild = isTouch && !!canCreateChild && !isEditing;
+  const rowMenu = isTouch ? undefined : menu;
+
+  const hasMenuContent = Boolean(rowMenu) || canCreateChild;
   const menuVisible = hasMenuContent && !isEditing;
   const menuElement = menuVisible ? (
     <Fade>
@@ -196,7 +207,7 @@ function CollectionRow({
           </NudeButton>
         </Tooltip>
       )}
-      {menu}
+      {rowMenu}
     </Fade>
   ) : undefined;
 
@@ -238,7 +249,7 @@ function CollectionRow({
       label={labelElement}
       ellipsis={!isEditing}
       exact={false}
-      $showActions={menuOpen}
+      $showActions={menuOpen || showCreateChild}
       menu={menuElement}
     />
   );
@@ -247,11 +258,12 @@ function CollectionRow({
     <ActionContextProvider
       value={{ activeModels: [collection], sidebarContext }}
     >
-      <Relative ref={mergedRef}>
+      <StickyRow ref={mergedRef}>
         <DropToImport collectionId={collection.id}>
           {sidebarLinkElement}
         </DropToImport>
-      </Relative>
+        <StuckFade aria-hidden />
+      </StickyRow>
       {children(
         isAddingNewChild && onCreateChild ? (
           <SidebarLink
@@ -276,5 +288,33 @@ function CollectionRow({
     </ActionContextProvider>
   );
 }
+
+// Keeps the collection visible while scrolling through its documents.
+const StickyRow = styled.div`
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: ${s("sidebarBackground")};
+  container-type: scroll-state;
+`;
+
+// Softens the documents that scroll under the collection row while it is stuck.
+const StuckFade = styled.div`
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  height: 20px;
+  pointer-events: none;
+  background: linear-gradient(${s("sidebarBackground")}, transparent);
+  backdrop-filter: blur(2px);
+  mask-image: linear-gradient(black, transparent);
+  opacity: 0;
+  transition: opacity 100ms ease-in-out;
+
+  @container scroll-state(stuck: top) {
+    opacity: 1;
+  }
+`;
 
 export default observer(CollectionRow);

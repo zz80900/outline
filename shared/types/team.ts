@@ -67,6 +67,10 @@ export enum TeamPreference {
   DisabledEmbeds = "disabledEmbeds",
   /** Whether users can create documents in a personal collection. */
   PersonalDocs = "personalDocs",
+  /** The number of days until new public share links expire, 0 for no expiry. */
+  DefaultShareExpiryDays = "defaultShareExpiryDays",
+  /** The number of days until users must sign in again. */
+  SessionLengthDays = "sessionLengthDays",
 }
 
 /** Workspace preference values, keyed by preference. */
@@ -86,4 +90,6 @@ export type TeamPreferences = {
   [TeamPreference.MCP]?: boolean;
   [TeamPreference.DisabledEmbeds]?: string[];
   [TeamPreference.PersonalDocs]?: boolean;
+  [TeamPreference.DefaultShareExpiryDays]?: number;
+  [TeamPreference.SessionLengthDays]?: number;
 };

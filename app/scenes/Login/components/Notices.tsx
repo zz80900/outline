@@ -2,8 +2,15 @@ import { WarningIcon } from "outline-icons";
 import { Trans } from "react-i18next";
 import Notice from "~/components/Notice";
 import useQuery from "~/hooks/useQuery";
+import useStores from "~/hooks/useStores";
 
-function Message({ notice }: { notice: string }) {
+function Message({
+  notice,
+  providerName,
+}: {
+  notice: string;
+  providerName?: string;
+}) {
   switch (notice) {
     case "invalid-code":
       return (
@@ -57,17 +64,27 @@ function Message({ notice }: { notice: string }) {
     case "email-auth-required":
       return (
         <Trans>
-          Your account uses email sign-in, please sign in with email to
+          Your account uses email sign-in. Please sign in with email to
           continue.
         </Trans>
       );
     case "email-auth-ratelimit":
       return (
         <Trans>
-          An email sign-in link was recently sent, please check your inbox or
+          An email sign-in link was recently sent. Please check your inbox or
           try again in a few minutes.
         </Trans>
       );
+    case "provider-unavailable":
+      if (providerName) {
+        return (
+          <Trans
+            defaults="{{ providerName }} returned an error. This is a temporary problem with {{ providerName }}, please try again in a few minutes."
+            values={{ providerName }}
+          />
+        );
+      }
+    // falls through
     case "auth-error":
     case "state-mismatch":
       return (
@@ -86,7 +103,7 @@ function Message({ notice }: { notice: string }) {
     case "expired-token":
       return (
         <Trans>
-          Sorry, it looks like that sign-in link is no longer valid, please try
+          Sorry, it looks like that sign-in link is no longer valid. Please try
           requesting another.
         </Trans>
       );
@@ -127,7 +144,13 @@ function Message({ notice }: { notice: string }) {
 
 export function Notices() {
   const query = useQuery();
+  const { auth } = useStores();
   const notice = query.get("notice");
+
+  // Resolve the name from config so that query text is never displayed.
+  const providerName = auth.config?.providers.find(
+    (provider) => provider.id === query.get("provider")
+  )?.name;
 
   if (!notice) {
     return null;
@@ -135,7 +158,7 @@ export function Notices() {
 
   return (
     <Notice icon={<WarningIcon color="currentcolor" />}>
-      <Message notice={notice} />
+      <Message notice={notice} providerName={providerName} />
     </Notice>
   );
 }

@@ -2,19 +2,21 @@ import invariant from "invariant";
 import {
   CommentingAccess,
   DocumentPermission,
+  PlanFeature,
   TeamPreference,
 } from "@shared/types";
 import { Document, Revision, User, Team } from "@server/models";
 import { allow, cannot, can } from "./cancan";
 import {
   and,
-  isCollectionOwner,
+  isPersonalCollectionOwner,
   isCollectionWritable,
   isCommentingEnabled,
   isTeamAdmin,
   isTeamModel,
   isTeamMutable,
   or,
+  teamHasEntitlement,
 } from "./utils";
 
 allow(User, "createDocument", Team, (actor, document) =>
@@ -45,7 +47,9 @@ allow(User, "read", Document, (actor, document) => {
         DocumentPermission.Admin,
       ]),
       and(!!document?.isDraft, actor.id === document?.createdById),
-      can(actor, "readDocument", document?.collection)
+
+      // Drafts are not shared through the collection.
+      and(!document?.isDraft, can(actor, "readDocument", document?.collection))
     )
   );
 });
@@ -99,7 +103,11 @@ allow(User, "share", Document, (actor, document) =>
     !!document?.isActive,
     isTeamMutable(actor),
     can(actor, "read", document),
-    or(!document?.collection, can(actor, "shareDocument", document?.collection))
+    or(
+      // Without a collection there is no sharing permission to inherit.
+      and(!document?.collection, can(actor, "update", document)),
+      can(actor, "shareDocument", document?.collection)
+    )
   )
 );
 
@@ -136,10 +144,19 @@ allow(User, "manageUsers", Document, (actor, document) =>
     can(actor, "read", document),
     or(
       includesMembership(document, [DocumentPermission.Admin]),
-      isTeamAdmin(actor, document),
+      and(!document?.collection?.isPersonal, isTeamAdmin(actor, document)),
       can(actor, "update", document?.collection),
-      !!document?.isDraft && actor.id === document?.createdById
+      !!document?.isDraft && actor.id === document?.createdById,
+      and(isDocumentOwner(actor, document), can(actor, "update", document))
     )
+  )
+);
+
+allow(User, "manageOwners", Document, (actor, document) =>
+  and(
+    !!document?.isActive,
+    teamHasEntitlement(actor.team, PlanFeature.DocumentOwners),
+    can(actor, "manageUsers", document)
   )
 );
 
@@ -232,7 +249,10 @@ allow(User, "restore", Document, (actor, document) =>
         DocumentPermission.ReadWrite,
         DocumentPermission.Admin,
       ]),
-      can(actor, "updateDocument", document?.collection),
+      and(
+        !document?.isDraft,
+        can(actor, "updateDocument", document?.collection)
+      ),
       and(!!document?.isDraft && actor.id === document?.createdById)
     )
   )
@@ -246,7 +266,7 @@ allow(User, "permanentDelete", Document, (actor, document) =>
     isTeamAdmin(actor, document),
     or(
       !document?.collection?.isPersonal,
-      isCollectionOwner(actor, document?.collection)
+      isPersonalCollectionOwner(actor, document?.collection)
     )
   )
 );
@@ -260,8 +280,13 @@ allow(User, "archive", Document, (actor, document) =>
         can(actor, "update", document),
         or(
           includesMembership(document, [DocumentPermission.Admin]),
-          and(isTeamAdmin(actor, document), can(actor, "read", document)),
-          can(actor, "updateDocument", document?.collection)
+          and(
+            !document?.collection?.isPersonal,
+            isTeamAdmin(actor, document),
+            can(actor, "read", document)
+          ),
+          can(actor, "updateDocument", document?.collection),
+          isDocumentOwner(actor, document)
         )
       ),
       isPersonalOwner(actor, document)
@@ -337,10 +362,25 @@ allow(User, "unpublish", Document, (user, document) => {
  * @param document The document to check.
  * @returns True if the actor owns the personal collection of the document.
  */
+/**
+ * Check if the actor is an owner of the document, ownership only has an effect
+ * when the team is entitled to document owners.
+ *
+ * @param actor the user to check.
+ * @param document the document to check.
+ * @returns true if the actor is an owner of the document.
+ */
+function isDocumentOwner(actor: User, document: Document | null) {
+  return (
+    !!document?.ownerIds?.includes(actor.id) &&
+    teamHasEntitlement(actor.team, PlanFeature.DocumentOwners)
+  );
+}
+
 function isPersonalOwner(actor: User, document: Document | null) {
   return !!and(
     isTeamMutable(actor),
-    isCollectionOwner(actor, document?.collection)
+    isPersonalCollectionOwner(actor, document?.collection)
   );
 }
 

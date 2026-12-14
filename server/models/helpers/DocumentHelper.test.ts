@@ -1,9 +1,11 @@
+import { version as katexVersion } from "katex";
 import { DocumentConverter } from "@server/converters/DocumentConverter";
 import { Document } from "@server/models";
 import Revision from "@server/models/Revision";
 import { buildCollection, buildDocument } from "@server/test/factories";
 import { ChangesetHelper } from "@shared/editor/lib/ChangesetHelper";
 import { EditorStyleHelper } from "@shared/editor/styles/EditorStyleHelper";
+import type { ProsemirrorData } from "@shared/types";
 import { HeadingPrefixStyle, TextEditMode } from "@shared/types";
 import { DocumentHelper } from "./DocumentHelper";
 import { ProsemirrorHelper } from "./ProsemirrorHelper";
@@ -178,6 +180,39 @@ describe("DocumentHelper", () => {
     });
   });
 
+  describe("toStaticHTML", () => {
+    it("should remove comment marks", async () => {
+      const document = await buildDocument({
+        text: "hello",
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                {
+                  type: "text",
+                  text: "hello",
+                  marks: [
+                    {
+                      type: "comment",
+                      attrs: { id: "comment-123", userId: "user-123" },
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      });
+
+      const html = await DocumentHelper.toStaticHTML(document);
+      expect(html).toContain("hello");
+      expect(html).not.toContain("comment-123");
+      expect(html).not.toContain("user-123");
+    });
+  });
+
   describe("toHTML", () => {
     it("should return html", async () => {
       const document = await buildDocument({
@@ -216,13 +251,25 @@ describe("DocumentHelper", () => {
       expect(result).not.toMatch(/<script[^>]*nonce="/);
     });
 
+    it("should render mermaid diagrams to inline SVG", async () => {
+      const document = await buildDocument({
+        text: "```mermaid\ngraph TD;\nA-->B;\n```\n\n```mermaid\nnot a diagram\n```",
+      });
+      const result = await DocumentHelper.toHTML(document, {
+        includeTitle: false,
+        includeStyles: false,
+        includeMermaid: true,
+      });
+      expect(result.match(/<svg/g)).toHaveLength(1);
+    });
+
     it("should render math and include the KaTeX stylesheet", async () => {
       const document = await buildDocument({
         text: "Inline $E=mc^2$ and block:\n\n$$\n\\frac{1}{2}\n$$\n",
       });
       const result = await DocumentHelper.toHTML(document);
       expect(result).toContain('class="katex"');
-      expect(result).toContain("katex.min.css");
+      expect(result).toContain(`katex@${katexVersion}/dist/katex.min.css`);
     });
 
     it("should not include the KaTeX stylesheet without math", async () => {
@@ -529,6 +576,92 @@ describe("DocumentHelper", () => {
         DocumentHelper.toMarkdownDiff(before, after, { timeout: 0 })
       ).toBeUndefined();
       expect(DocumentHelper.toMarkdownDiff(before, after)).toContain("+Line 0");
+    });
+  });
+
+  describe("applyMarkdownToDocument", () => {
+    it("should keep mention cards when the whole document is replaced", async () => {
+      const modelId = "6f4e9a32-5b1c-4d2e-9f3a-8b7c6d5e4f30";
+      const mention = (attrs: Record<string, string>) => ({
+        type: "paragraph",
+        content: [
+          {
+            type: "mention",
+            attrs: {
+              id: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+              modelId,
+              display: "card",
+              ...attrs,
+            },
+          },
+        ],
+      });
+      const document = await buildDocument({
+        content: {
+          type: "doc",
+          content: [
+            mention({
+              type: "url",
+              label: "Example",
+              href: "https://example.com/a?b=c",
+            }),
+            mention({ type: "document", label: "Roadmap" }),
+            mention({ type: "collection", label: "Product" }),
+          ],
+        },
+      });
+
+      const markdown = await DocumentHelper.toMarkdown(document, {
+        includeTitle: false,
+      });
+      const result = DocumentHelper.applyMarkdownToDocument(
+        document,
+        markdown,
+        TextEditMode.Replace
+      );
+
+      const mentions: Array<Record<string, unknown>> = [];
+      DocumentHelper.toProsemirror(result).descendants((node) => {
+        if (node.type.name === "mention") {
+          mentions.push(node.attrs);
+        }
+      });
+      expect(mentions[0].href).toBe("https://example.com/a?b=c");
+      expect(mentions.map((attrs) => [attrs.type, attrs.display])).toEqual([
+        ["url", "card"],
+        ["document", "card"],
+        ["collection", "card"],
+      ]);
+    });
+
+    it("should merge prepended text into the first paragraph", async () => {
+      const document = await buildDocument({ text: "Existing" });
+      const result = DocumentHelper.applyMarkdownToDocument(
+        document,
+        "x",
+        TextEditMode.Prepend
+      );
+      expect(result.text).toBe("xExisting");
+    });
+
+    it("should merge prepended text that ends with spaces", async () => {
+      const document = await buildDocument({ text: "Existing" });
+      const result = DocumentHelper.applyMarkdownToDocument(
+        document,
+        "x  ",
+        TextEditMode.Prepend
+      );
+      expect(result.text).toBe("xExisting");
+    });
+
+    it("should not merge prepended text when trailing whitespace has a newline", async () => {
+      const document = await buildDocument({ text: "Existing" });
+      const result = DocumentHelper.applyMarkdownToDocument(
+        document,
+        "x \n ",
+        TextEditMode.Prepend
+      );
+      expect(result.text).toBe("x\n\nExisting");
     });
   });
 
@@ -1331,6 +1464,47 @@ In a cell
     });
   });
 
+  describe("getPreviewImage", () => {
+    const image = (src: string, width?: number, height?: number) => ({
+      type: "paragraph",
+      content: [{ type: "image", attrs: { src, alt: "", width, height } }],
+    });
+
+    it("returns the first image larger than the minimum size", () => {
+      const data: ProsemirrorData = {
+        type: "doc",
+        content: [
+          image("/icon.png", 32, 32),
+          image("/narrow.png", 400, 80),
+          image("/large.png", 800, 600),
+          image("/second.png", 800, 600),
+        ],
+      };
+      expect(DocumentHelper.getPreviewImage(data)).toBe("/large.png");
+    });
+
+    it("skips images without a stored size", () => {
+      const data: ProsemirrorData = {
+        type: "doc",
+        content: [image("/unknown.png")],
+      };
+      expect(DocumentHelper.getPreviewImage(data)).toBeUndefined();
+    });
+
+    it("finds images nested in other blocks", () => {
+      const data: ProsemirrorData = {
+        type: "doc",
+        content: [
+          {
+            type: "blockquote",
+            content: [image("/quoted.png", 200, 200)],
+          },
+        ],
+      };
+      expect(DocumentHelper.getPreviewImage(data)).toBe("/quoted.png");
+    });
+  });
+
   describe("getAnchorContent", () => {
     it("should return the section content for a matching heading anchor", async () => {
       const document = await buildDocument({
@@ -1483,6 +1657,116 @@ Install instructions here.`,
         DocumentHelper.getAnchorContent(document, "h-missing")
       ).toBeUndefined();
       expect(DocumentHelper.getAnchorContent(document, "")).toBeUndefined();
+    });
+  });
+
+  describe("isContentEqual", () => {
+    const paragraph = (text: string, marks?: ProsemirrorData["marks"]) => ({
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text, marks }] },
+      ],
+    });
+    const comment = {
+      type: "comment",
+      attrs: { id: "comment-id", userId: "user-id" },
+    };
+
+    it("should return true for identical content", async () => {
+      const document = await buildDocument({ content: paragraph("Hello") });
+      const revision = Revision.buildFromDocument(document);
+
+      expect(DocumentHelper.isContentEqual(document, revision)).toBe(true);
+    });
+
+    it("should return false when marks differ and none are ignored", async () => {
+      const document = await buildDocument({ content: paragraph("Hello") });
+      const revision = Revision.buildFromDocument(document);
+      document.content = paragraph("Hello", [comment]);
+
+      expect(DocumentHelper.isContentEqual(document, revision)).toBe(false);
+    });
+
+    it("should return true when only ignored marks differ", async () => {
+      const document = await buildDocument({ content: paragraph("Hello") });
+      const revision = Revision.buildFromDocument(document);
+      document.content = paragraph("Hello", [comment]);
+
+      expect(
+        DocumentHelper.isContentEqual(document, revision, {
+          ignoreMarks: ["comment"],
+        })
+      ).toBe(true);
+    });
+
+    it("should return false when the text differs", async () => {
+      const document = await buildDocument({ content: paragraph("Hello") });
+      const revision = Revision.buildFromDocument(document);
+      document.content = paragraph("Hello world", [comment]);
+
+      expect(
+        DocumentHelper.isContentEqual(document, revision, {
+          ignoreMarks: ["comment"],
+        })
+      ).toBe(false);
+    });
+
+    it("should return true when a comment covers part of a text node", async () => {
+      const document = await buildDocument({
+        content: paragraph("Hello world"),
+      });
+      const revision = Revision.buildFromDocument(document);
+      document.content = {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "Hello " },
+              { type: "text", text: "world", marks: [comment] },
+            ],
+          },
+        ],
+      };
+
+      expect(
+        DocumentHelper.isContentEqual(document, revision, {
+          ignoreMarks: ["comment"],
+        })
+      ).toBe(true);
+    });
+
+    it("should return true when only an image comment differs", async () => {
+      const image = (marks?: ProsemirrorData["marks"]) => ({
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "image",
+                attrs: { src: "https://example.com/image.png", marks },
+              },
+            ],
+          },
+        ],
+      });
+      const document = await buildDocument({ content: image() });
+      const revision = Revision.buildFromDocument(document);
+      document.content = image([comment]);
+
+      expect(
+        DocumentHelper.isContentEqual(document, revision, {
+          ignoreMarks: ["comment"],
+        })
+      ).toBe(true);
+
+      document.content = image([]);
+      expect(
+        DocumentHelper.isContentEqual(document, revision, {
+          ignoreMarks: ["comment"],
+        })
+      ).toBe(true);
     });
   });
 });

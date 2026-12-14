@@ -68,6 +68,18 @@ allow(User, "externalGroupSync", Team, (actor, team) =>
   )
 );
 
+allow(
+  User,
+  ["setDefaultShareExpiry", "setSessionLength"],
+  Team,
+  (actor, team) =>
+    and(
+      //
+      isTeamAdmin(actor, team),
+      teamHasEntitlement(team, PlanFeature.AdvancedSecurity)
+    )
+);
+
 allow(User, ["createTemplate", "updateTemplate"], Team, (actor, team) =>
   and(
     //

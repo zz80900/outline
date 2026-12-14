@@ -1,4 +1,4 @@
-import * as VisuallyHidden from "@radix-ui/react-visually-hidden";
+import * as VisuallyHidden from "radix-ui/visually-hidden";
 import commandScore from "command-score";
 import { capitalize, orderBy } from "es-toolkit/compat";
 import { TextSelection } from "prosemirror-state";
@@ -1115,7 +1115,7 @@ function SuggestionsMenu<T extends MenuItem>(props: Props<T>) {
                       "placeholder" in insertItem && !!insertItem.placeholder
                         ? insertItem.placeholder
                         : insertItem.title
-                          ? t("Paste a {{service}} link…", {
+                          ? t("Paste a link from {{service}}…", {
                               service: insertItem.title,
                             })
                           : `${t("Paste a link")}…`
@@ -1173,7 +1173,7 @@ function SuggestionsMenu<T extends MenuItem>(props: Props<T>) {
                   "placeholder" in insertItem && !!insertItem.placeholder
                     ? insertItem.placeholder
                     : insertItem.title
-                      ? t("Paste a {{service}} link…", {
+                      ? t("Paste a link from {{service}}…", {
                           service: insertItem.title,
                         })
                       : `${t("Paste a link")}…`

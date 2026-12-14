@@ -80,6 +80,21 @@ export const TeamsUpdateSchema = BaseSchema.extend({
         [TeamPreference.DisabledEmbeds]: z.array(z.string()),
         /** Whether users can create documents in a personal collection. */
         [TeamPreference.PersonalDocs]: z.boolean(),
+        /** The number of days until new public share links expire, 0 for no expiry. */
+        [TeamPreference.DefaultShareExpiryDays]: z
+          .number()
+          .refine(
+            (val) => TeamValidation.defaultShareExpiryDays.includes(val),
+            {
+              error: "must be one of the available expiry periods",
+            }
+          ),
+        /** The number of days until users must sign in again. */
+        [TeamPreference.SessionLengthDays]: z
+          .number()
+          .refine((val) => TeamValidation.sessionLengthDays.includes(val), {
+            error: "must be one of the available session lengths",
+          }),
       })
       .partial()
       .optional(),

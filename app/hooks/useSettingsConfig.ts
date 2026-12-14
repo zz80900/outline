@@ -22,6 +22,7 @@ import {
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation } from "react-router-dom";
+import type { PlanFeature } from "@shared/types";
 import { TeamPreference } from "@shared/types";
 import { createLazyComponent as lazy } from "~/components/LazyLoad";
 import { Hook, PluginManager } from "~/utils/PluginManager";
@@ -56,6 +57,12 @@ export interface ConfigItem {
   groupId: string;
   modes?: SettingsMode[];
   pluginId?: string;
+  /** The plan feature needed for this page. Without it, an upsell page shows instead. */
+  entitlement?: PlanFeature;
+  /** Whether the page is only an upsell, removed when a real page needs the same entitlement. */
+  placeholder?: boolean;
+  /** Whether the team does not have the entitlement for this page. */
+  locked?: boolean;
 }
 
 export interface UseSettingsConfigOptions {
@@ -108,7 +115,7 @@ export default function useSettingsConfig(
   const scope = options.scope ?? SettingsConfigScope.Navigation;
 
   useEffect(() => {
-    void integrations.fetchAllIfNeeded();
+    void integrations.fetchAll.ifNeeded();
   }, [integrations]);
 
   return useComputed(() => {
@@ -265,7 +272,7 @@ export default function useSettingsConfig(
       },
       {
         id: SettingsItemId.Shares,
-        name: t("Shared links"),
+        name: t("Public links"),
         path: settingsPathForMode(mode, SettingsItemId.Shares),
         component: Shares.Component,
         preload: Shares.preload,
@@ -370,16 +377,43 @@ export default function useSettingsConfig(
           ? plugin.value.enabled(team, user)
           : can.update,
         icon: plugin.value.icon,
+        entitlement: plugin.value.entitlement,
+        placeholder: plugin.value.placeholder,
       });
     });
 
-    return filterSettingsItems(items, mode, scope);
+    return filterSettingsItems(items, mode, scope)
+      .filter(
+        (item) =>
+          !item.placeholder ||
+          !items.some(
+            (other) =>
+              !other.placeholder && other.entitlement === item.entitlement
+          )
+      )
+      .map((item): ConfigItem => {
+        if (!item.entitlement) {
+          return item;
+        }
+
+        const locked = !team.hasEntitlement(item.entitlement);
+        if (item.placeholder && !locked) {
+          return { ...item, enabled: false };
+        }
+
+        return {
+          ...item,
+          locked,
+          preload: locked && !item.placeholder ? undefined : item.preload,
+        };
+      });
   }, [
     t,
     mode,
     scope,
     team,
     user,
+    can.createApiKey,
     can.update,
     can.listUsers,
     can.listGroups,

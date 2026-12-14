@@ -36,7 +36,7 @@ function GitHub() {
   const githubAppName = env.GITHUB_APP_NAME;
 
   React.useEffect(() => {
-    void integrations.fetchAllIfNeeded({
+    void integrations.fetchAll.ifNeeded({
       service: IntegrationService.GitHub,
       withRelations: true,
     });
@@ -92,7 +92,7 @@ function GitHub() {
           <Trans>
             The owner of the GitHub account has been requested to install the{" "}
             {{ githubAppName }} GitHub app. Once approved, previews will be
-            shown for respective links.
+            shown for the respective links.
           </Trans>
         </Notice>
       )}
