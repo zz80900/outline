@@ -96,6 +96,16 @@ class OIDCPluginEnvironment extends Environment {
   );
 
   /**
+   * Allow OIDC sign-in for accounts whose provider did not mark the email as
+   * verified. Off by default; only affects the first sign-in of a new user.
+   */
+  @IsOptional()
+  @IsBoolean()
+  public OIDC_ALLOW_UNVERIFIED_EMAIL = this.toOptionalBoolean(
+    environment.OIDC_ALLOW_UNVERIFIED_EMAIL
+  );
+
+  /**
    * The OIDC logout endpoint.
    */
   @Public

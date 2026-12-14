@@ -18,6 +18,7 @@ import { sequelize } from "@server/storage/database";
 import type { Context } from "@server/types";
 import { UserFlag } from "@server/models/User";
 import UploadUserAvatarTask from "@server/queues/tasks/UploadUserAvatarTask";
+import oidcEnv from "plugins/oidc/server/env";
 
 type UserProvisionerResult = {
   user: User;
@@ -191,8 +192,15 @@ export default async function userProvisioner(
     attributes: ["defaultUserRole", "inviteRequired", "id"],
   });
 
-  // Unverified emails cannot match an existing account or pass allow listed domains
-  if (emailVerified !== true && (existingUser || team?.allowedDomains.length)) {
+  // Unverified emails cannot match an existing account or pass allow listed domains.
+  // OIDC_ALLOW_UNVERIFIED_EMAIL only relaxes the allowed domain check, never the
+  // matching of an existing account, so an unverified claim cannot take one over.
+  const allowUnverifiedEmail =
+    provider?.name === "oidc" && oidcEnv.OIDC_ALLOW_UNVERIFIED_EMAIL === true;
+  if (
+    emailVerified !== true &&
+    (existingUser || (!!team?.allowedDomains.length && !allowUnverifiedEmail))
+  ) {
     const providerName = authenticationProviderName ?? "your identity provider";
     throw InvalidAuthenticationError(
       `Your email address has not been verified by ${providerName}. Please verify your email and try signing in again.`

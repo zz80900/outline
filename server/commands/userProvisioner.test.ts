@@ -9,6 +9,7 @@ import {
   buildInvite,
   buildAdmin,
 } from "@server/test/factories";
+import oidcEnv from "plugins/oidc/server/env";
 import userProvisioner from "./userProvisioner";
 import { createContext } from "@server/context";
 
@@ -506,6 +507,121 @@ describe("userProvisioner", () => {
         },
       })
     ).rejects.toThrow("has not been verified by");
+  });
+
+  describe("OIDC_ALLOW_UNVERIFIED_EMAIL", () => {
+    const original = oidcEnv.OIDC_ALLOW_UNVERIFIED_EMAIL;
+
+    afterEach(() => {
+      oidcEnv.OIDC_ALLOW_UNVERIFIED_EMAIL = original;
+    });
+
+    const setup = async () => {
+      const team = await buildTeam();
+      const admin = await buildAdmin({ teamId: team.id });
+      const domain = faker.internet.domainName();
+      await TeamDomain.create({
+        teamId: team.id,
+        name: domain,
+        createdById: admin.id,
+      });
+
+      const providers = await team.$get("authenticationProviders");
+      const oidcProvider = await AuthenticationProvider.create({
+        name: "oidc",
+        providerId: randomString(32),
+        teamId: team.id,
+      });
+
+      return {
+        team,
+        oidcProvider,
+        otherProvider: providers[0],
+        email: faker.internet.email({ provider: domain }),
+      };
+    };
+
+    it("should reject an unverified OIDC email when disabled", async () => {
+      oidcEnv.OIDC_ALLOW_UNVERIFIED_EMAIL = undefined;
+      const { team, oidcProvider, email } = await setup();
+
+      await expect(
+        userProvisioner(ctx, {
+          name: faker.person.fullName(),
+          email,
+          emailVerified: false,
+          teamId: team.id,
+          authentication: {
+            authenticationProviderId: oidcProvider.id,
+            providerId: "fake-service-id",
+            accessToken: "123",
+            scopes: ["read"],
+          },
+        })
+      ).rejects.toThrow("has not been verified by");
+    });
+
+    it("should create an unverified OIDC user in an allowed domain when enabled", async () => {
+      oidcEnv.OIDC_ALLOW_UNVERIFIED_EMAIL = true;
+      const { team, oidcProvider, email } = await setup();
+
+      const { user, isNewUser } = await userProvisioner(ctx, {
+        name: faker.person.fullName(),
+        email,
+        emailVerified: false,
+        teamId: team.id,
+        authentication: {
+          authenticationProviderId: oidcProvider.id,
+          providerId: "fake-service-id",
+          accessToken: "123",
+          scopes: ["read"],
+        },
+      });
+
+      expect(user.email).toEqual(email);
+      expect(isNewUser).toEqual(true);
+    });
+
+    it("should not relax the check for other providers when enabled", async () => {
+      oidcEnv.OIDC_ALLOW_UNVERIFIED_EMAIL = true;
+      const { team, otherProvider, email } = await setup();
+
+      await expect(
+        userProvisioner(ctx, {
+          name: faker.person.fullName(),
+          email,
+          emailVerified: false,
+          teamId: team.id,
+          authentication: {
+            authenticationProviderId: otherProvider.id,
+            providerId: "fake-service-id",
+            accessToken: "123",
+            scopes: ["read"],
+          },
+        })
+      ).rejects.toThrow("has not been verified by");
+    });
+
+    it("should still reject matching an existing user when enabled", async () => {
+      oidcEnv.OIDC_ALLOW_UNVERIFIED_EMAIL = true;
+      const { team, oidcProvider, email } = await setup();
+      await buildUser({ email, teamId: team.id, authentications: [] });
+
+      await expect(
+        userProvisioner(ctx, {
+          name: "Imposter",
+          email,
+          emailVerified: false,
+          teamId: team.id,
+          authentication: {
+            authenticationProviderId: oidcProvider.id,
+            providerId: "fake-service-id",
+            accessToken: "123",
+            scopes: ["read"],
+          },
+        })
+      ).rejects.toThrow("has not been verified by");
+    });
   });
 
   it("should create a user from allowed domain with emailMatchOnly", async () => {
